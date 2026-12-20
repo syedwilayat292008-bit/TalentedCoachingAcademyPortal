@@ -1,16 +1,18 @@
 {
   "name": "vite-react-ts",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "vite build",
+    "typecheck": "tsc -b",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.2.1",
+    "firebase": "^11.10.0",
     "framer-motion": "^12.35.0",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.577.0",

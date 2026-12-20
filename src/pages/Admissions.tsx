@@ -1,273 +1,840 @@
-import { FileText, MessageCircle, Plus, Printer, Search, UserPlus } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { Badge, Button, Card, EmptyState, Field, Input, Modal, SectionTitle, Select, statusTone, Textarea } from '../components/ui';
-import { useStore } from '../lib/store';
-import type { AdmissionLead, BranchKey, LeadStatus } from '../lib/types';
-import { A5_CSS, admissionSlipHtml, printHtml } from '../lib/print';
+import React, { useState, useMemo } from 'react';
 import {
-  BRANCH_LABEL, CAMPUS, COACHING_PROGRAMS, ENGLISH_LEVELS, feeForProgram,
-  grSerial, isoDate, prettyDate, studentWaMessage, uid,
-} from '../lib/utils';
+  Eye,
+  FileText,
+  Globe,
+  GraduationCap,
+  Phone,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Sparkles,
+  UserCheck,
+  UserPlus,
+  Users
+} from 'lucide-react';
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  Modal,
+  SectionTitle,
+  Select
+} from '../components/ui';
+import { useStore } from '../lib/store';
+import type { AdmissionApplication, Student, BranchKey } from '../lib/types';
+import { printHtml, admissionFormHtml } from '../lib/print';
+import { CAMPUS, formatPKR, prettyDate } from '../lib/utils';
 
-const LEAD_STATUSES: LeadStatus[] = ['New', 'Contacted', 'Test Scheduled', 'Admitted', 'Deferred', 'Closed'];
+interface WalkinFormState {
+  fullName: string;
+  fatherName: string;
+  gender: string;
+  dob: string;
+  cnic: string;
+  phone: string;
+  guardianPhone: string;
+  address: string;
+  grade: string;
+  branch: BranchKey;
+  shift: string;
+  monthlyFee: number;
+  discount: number;
+  qualification: string;
+}
 
-export function Admissions() {
-  const { state, setState, pushToast, logAudit, desk } = useStore();
+const INITIAL_WALKIN_FORM: WalkinFormState = {
+  fullName: '',
+  fatherName: '',
+  gender: 'Male',
+  dob: '2008-01-01',
+  cnic: '',
+  phone: '',
+  guardianPhone: '',
+  address: '',
+  grade: 'Matric Science - Class 9',
+  branch: 'campus_1',
+  shift: 'Morning',
+  monthlyFee: 2500,
+  discount: 0,
+  qualification: 'Middle School / 8th Standard'
+};
+
+export const Admissions: React.FC = () => {
+  const { state, setState, queueMutation, logAudit, pushToast } = useStore();
+  const [tab, setTab] = useState<'online' | 'walkin'>('online');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('All');
-  const [showNew, setShowNew] = useState(false);
-  const [admitting, setAdmitting] = useState<AdmissionLead | null>(null);
+  const [selectedApp, setSelectedApp] = useState<any | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [walkinForm, setWalkinForm] = useState<WalkinFormState>(INITIAL_WALKIN_FORM);
+  const [isSubmittingWalkin, setIsSubmittingWalkin] = useState(false);
 
-  const [form, setForm] = useState({ name: '', fatherName: '', phone: '', branch: 'english' as BranchKey, program: ENGLISH_LEVELS[0], source: 'Walk-in (Front Desk)', notes: '' });
+  // Safe Applicant Resolvers
+  const getAppName = (a: any) =>
+    (a?.studentName || a?.fullName || a?.applicantName || a?.name || 'Unnamed Applicant').trim();
+  const getFatherName = (a: any) =>
+    (a?.fatherName || a?.guardianName || a?.father || 'N/A').trim();
+  const getAppId = (a: any) => a?.applicationId || a?.id || 'N/A';
+  const getAppGrade = (a: any) => a?.grade || a?.appliedGrade || a?.program || 'Beginner';
+  const getAppPhone = (a: any) => a?.phone || a?.whatsapp || a?.guardianPhone || '';
 
-  const filtered = useMemo(() => state.leads.filter((l) => {
-    const q = search.toLowerCase();
-    const matchQ = !q || l.name.toLowerCase().includes(q) || l.fatherName.toLowerCase().includes(q) || l.phone.includes(q);
-    const matchS = statusFilter === 'All' || l.status === statusFilter;
-    return matchQ && matchS;
-  }), [state.leads, search, statusFilter]);
+  // All applications list with fallback
+  const allApplications = useMemo(
+    () => state.applications || (state as any).admissions || [],
+    [state.applications, (state as any).admissions]
+  );
 
-  const pipelineValue = (status: LeadStatus) => state.leads.filter((l) => l.status === status).length;
+  // Filtered applications
+  const filteredApps = useMemo(() => {
+    return allApplications.filter((a: any) => {
+      const name = getAppName(a).toLowerCase();
+      const father = getFatherName(a).toLowerCase();
+      const id = getAppId(a).toLowerCase();
+      const enrolledGr = (a.enrolledGr || '').toLowerCase();
+      const phone = getAppPhone(a).toLowerCase();
+      const cnic = (a.cnic || a.bForm || '').toLowerCase();
+      const q = search.toLowerCase().trim();
 
-  const saveLead = () => {
-    if (!form.name.trim() || !form.phone.trim()) {
-      pushToast('Student name and phone number are required.', 'error');
-      return;
-    }
-    const lead: AdmissionLead = {
-      id: uid('ADM'),
-      date: isoDate(),
-      name: form.name.trim(),
-      fatherName: form.fatherName.trim(),
-      phone: form.phone.trim(),
-      branch: form.branch,
-      program: form.program,
-      source: form.source,
-      status: 'New',
-      notes: form.notes,
-      desk: desk?.name ?? 'Front Desk',
-    };
-    setState((prev) => ({ ...prev, leads: [lead, ...prev.leads] }));
-    logAudit('Admission enquiry', `${lead.name} — ${lead.program} (${lead.source})`);
-    pushToast('Enquiry added to the admissions pipeline.');
-    setShowNew(false);
-    setForm({ name: '', fatherName: '', phone: '', branch: 'english', program: ENGLISH_LEVELS[0], source: 'Walk-in (Front Desk)', notes: '' });
-  };
+      const matchSearch =
+        !q ||
+        name.includes(q) ||
+        father.includes(q) ||
+        id.includes(q) ||
+        enrolledGr.includes(q) ||
+        phone.includes(q) ||
+        cnic.includes(q);
 
-  const setLeadStatus = (id: string, status: LeadStatus) => {
-    setState((prev) => ({ ...prev, leads: prev.leads.map((l) => (l.id === id ? { ...l, status } : l)) }));
-  };
+      const status = (a.status || 'Pending').toLowerCase();
+      const matchStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'pending' && (status === 'pending' || !a.status)) ||
+        status === statusFilter.toLowerCase();
 
-  const admitLead = async (sendWhatsApp: boolean, printSlip: boolean) => {
-    if (!admitting) return;
-    const lead = admitting;
-    const seq = state.counters.gr;
-    const gr = grSerial(new Date().getFullYear(), seq);
-    const fee = feeForProgram(lead.branch, lead.program);
-    const phoneDigits = lead.phone.replace(/\D/g, '');
-    const student = {
-      id: gr,
-      name: lead.name,
-      fatherName: lead.fatherName || '—',
-      branch: lead.branch,
-      program: lead.program,
-      section: lead.branch === 'coaching' ? 'A' : 'EL',
-      gender: 'Male' as const,
-      dob: '2010-01-01',
-      phone: lead.phone,
-      whatsapp: phoneDigits.startsWith('0') ? `92${phoneDigits.slice(1)}` : phoneDigits,
-      address: CAMPUS.city,
-      guardianCnic: '—',
-      status: 'Active' as const,
-      admissionDate: isoDate(),
-      monthlyFee: fee,
-      concession: 0,
+      return matchSearch && matchStatus;
+    });
+  }, [allApplications, search, statusFilter]);
+
+  // Next sequential GR generator
+  const nextSequentialGr = useMemo(() => {
+    const existing = (state.students || []).map((s) => s.grNumber || s.id);
+    const count = existing.length + 1;
+    return `TCA-2026-${String(1000 + count).slice(-4)}`;
+  }, [state.students]);
+
+  // Next sequential Application ID for Walk-ins
+  const nextWalkinAppId = useMemo(() => {
+    const count = (allApplications || []).length + 1;
+    return `TCA-2026-W${String(100 + count).slice(-3)}`;
+  }, [allApplications]);
+
+  // Enroll & Convert Online Application directly to Student
+  const handleEnrollApplicant = (app: any) => {
+    const assignedGr = app.enrolledGr || nextSequentialGr;
+    const realName = getAppName(app);
+    const realFather = getFatherName(app);
+    const realPhone = getAppPhone(app);
+    const realBranch: BranchKey = (app.grade || '').toLowerCase().includes('english') ? 'english' : 'campus_1';
+    const nowIso = new Date().toISOString();
+
+    const newStudent: Student = {
+      id: assignedGr,
+      grNumber: assignedGr,
+      appLoginId: assignedGr,
+      applicationId: getAppId(app),
+      fullName: realName,
+      name: realName,
+      fatherName: realFather,
+      gender: app.gender || 'Male',
+      dob: app.dob || '2008-01-01',
+      cnic: app.cnic || app.bForm || '',
+      phone: realPhone,
+      guardianPhone: realPhone,
+      whatsapp: realPhone,
+      address: app.address || '',
+      qualification: app.qualification || '',
+      branch: realBranch,
+      program: getAppGrade(app),
+      batch: '2026-2027',
+      shift: app.shift || 'Afternoon',
+      admissionDate: (app.createdAt || app.appliedAt || nowIso).split('T')[0],
+      enrolledAt: nowIso,
+      monthlyFee: 2500,
+      discount: 0,
+      balanceDue: 0,
       outstanding: 0,
-      tone: seq,
+      status: 'Active',
+      photoUrl: app.photoUrl || app.photo || '',
+      createdAt: nowIso
     };
+
+    const updatedApp = {
+      ...app,
+      status: 'Enrolled',
+      enrolledGr: assignedGr,
+      studentName: realName,
+      updatedAt: nowIso
+    };
+
+    // Commit to Firestore Queue & Local State
+    queueMutation('students', assignedGr, 'set', newStudent);
+    queueMutation('applications', app.id || app.applicationId, 'set', updatedApp);
+
     setState((prev) => ({
       ...prev,
-      students: [...prev.students, student],
-      leads: prev.leads.map((l) => (l.id === lead.id ? { ...l, status: 'Admitted', grNo: gr } : l)),
-      counters: { ...prev.counters, gr: seq + 1 },
+      students: [newStudent, ...prev.students.filter((s) => s.id !== assignedGr)],
+      applications: prev.applications.map((a) => (a.id === app.id ? updatedApp : a))
     }));
-    logAudit('Admission approved', `${lead.name} enrolled as ${gr} — ${lead.program}`);
-    pushToast(`${lead.name} admitted. GR serial ${gr} generated.`);
-    if (printSlip) {
-      const html = await admissionSlipHtml(student);
-      printHtml(`Admission Slip ${gr}`, html, A5_CSS);
+
+    logAudit('ADMISSION_ENROLL', `Applicant ${realName} (${getAppId(app)}) enrolled as Student GR ${assignedGr}`);
+    pushToast(`Enrolled: ${realName} is now active with Student GR ${assignedGr}`, 'success');
+    setSelectedApp(null);
+  };
+
+  // Submit & Enroll Walk-in Student
+  const handleWalkinSubmit = (shouldPrint = false) => {
+    if (!walkinForm.fullName.trim()) {
+      pushToast('Please enter the student full name.', 'error');
+      return;
     }
-    if (sendWhatsApp) {
-      const msg = `*${CAMPUS.name} — Welcome!*\n\nDear ${lead.name}, your admission is CONFIRMED.\n\nGR Serial: ${gr}\nProgram: ${lead.program}\nMonthly Fee: Rs ${fee.toLocaleString()}\nShift: Evening ${CAMPUS.shift.label}\nCampus: ${CAMPUS.address}\n\nPlease arrive 10 minutes early and bring this admission slip. Helpline & WhatsApp: ${CAMPUS.helpline}`;
-      window.open(studentWaMessage(student, msg), '_blank');
+    if (!walkinForm.fatherName.trim()) {
+      pushToast('Please enter the father / guardian name.', 'error');
+      return;
     }
-    setAdmitting(null);
+
+    setIsSubmittingWalkin(true);
+
+    const assignedGr = nextSequentialGr;
+    const appId = nextWalkinAppId;
+    const nowIso = new Date().toISOString();
+
+    const newStudent: Student = {
+      id: assignedGr,
+      grNumber: assignedGr,
+      appLoginId: assignedGr,
+      applicationId: appId,
+      fullName: walkinForm.fullName.trim(),
+      name: walkinForm.fullName.trim(),
+      fatherName: walkinForm.fatherName.trim(),
+      gender: walkinForm.gender as any,
+      dob: walkinForm.dob,
+      cnic: walkinForm.cnic.trim(),
+      phone: walkinForm.phone.trim(),
+      guardianPhone: walkinForm.guardianPhone.trim() || walkinForm.phone.trim(),
+      whatsapp: walkinForm.phone.trim(),
+      address: walkinForm.address.trim(),
+      qualification: walkinForm.qualification.trim(),
+      branch: walkinForm.branch,
+      program: walkinForm.grade,
+      batch: '2026-2027',
+      shift: walkinForm.shift,
+      admissionDate: nowIso.split('T')[0],
+      enrolledAt: nowIso,
+      monthlyFee: Number(walkinForm.monthlyFee) || 2500,
+      discount: Number(walkinForm.discount) || 0,
+      balanceDue: 0,
+      outstanding: 0,
+      status: 'Active',
+      photoUrl: '',
+      createdAt: nowIso
+    };
+
+    const newApp: any = {
+      id: appId,
+      applicationId: appId,
+      studentName: walkinForm.fullName.trim(),
+      fullName: walkinForm.fullName.trim(),
+      fatherName: walkinForm.fatherName.trim(),
+      gender: walkinForm.gender,
+      dob: walkinForm.dob,
+      cnic: walkinForm.cnic.trim(),
+      phone: walkinForm.phone.trim(),
+      guardianPhone: walkinForm.guardianPhone.trim() || walkinForm.phone.trim(),
+      address: walkinForm.address.trim(),
+      grade: walkinForm.grade,
+      branch: walkinForm.branch,
+      shift: walkinForm.shift,
+      qualification: walkinForm.qualification.trim(),
+      status: 'Enrolled',
+      enrolledGr: assignedGr,
+      isWalkin: true,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    // Queue Firestore Write Mutations
+    queueMutation('students', assignedGr, 'set', newStudent);
+    queueMutation('applications', appId, 'set', newApp);
+
+    // Update Local State immediately
+    setState((prev) => ({
+      ...prev,
+      students: [newStudent, ...prev.students.filter((s) => s.id !== assignedGr)],
+      applications: [newApp, ...prev.applications.filter((a) => a.id !== appId)]
+    }));
+
+    logAudit('ADMISSION_WALKIN', `Walk-in student ${newStudent.fullName} registered and enrolled as GR ${assignedGr}`);
+    pushToast(`Success: ${newStudent.fullName} enrolled with GR ${assignedGr}!`, 'success');
+
+    if (shouldPrint) {
+      try {
+        printHtml(admissionFormHtml(newApp));
+      } catch (err) {
+        console.error('Print admission form failed:', err);
+      }
+    }
+
+    // Reset Form
+    setWalkinForm(INITIAL_WALKIN_FORM);
+    setIsSubmittingWalkin(false);
+  };
+
+  // Auto-Repair/Sync Enrolled Students from Admissions
+  const handleAutoRepairStudents = () => {
+    let repairedCount = 0;
+    const updatedStudents = [...state.students];
+
+    allApplications.forEach((app: any) => {
+      const realName = getAppName(app);
+      const appId = getAppId(app);
+      const enrolledGr = app.enrolledGr;
+
+      if (realName && realName !== 'Unnamed Applicant' && realName !== 'Applicant') {
+        const studentIndex = updatedStudents.findIndex(
+          (s) =>
+            s.id === enrolledGr ||
+            s.grNumber === enrolledGr ||
+            (s as any).applicationId === appId ||
+            s.id === appId
+        );
+
+        if (studentIndex >= 0) {
+          const current = updatedStudents[studentIndex];
+          if (
+            current.fullName === 'Applicant' ||
+            current.name === 'Applicant' ||
+            current.fullName === 'Unnamed Applicant' ||
+            !current.fullName
+          ) {
+            const repairedStudent = {
+              ...current,
+              fullName: realName,
+              name: realName,
+              fatherName: getFatherName(app),
+              cnic: app.cnic || current.cnic || '',
+              phone: getAppPhone(app) || current.phone || '',
+              guardianPhone: getAppPhone(app) || current.guardianPhone || '',
+              applicationId: appId,
+              appLoginId: current.grNumber || current.id,
+              admissionDate: current.admissionDate || (app.createdAt || new Date().toISOString()).split('T')[0]
+            };
+            updatedStudents[studentIndex] = repairedStudent;
+            queueMutation('students', repairedStudent.id, 'set', repairedStudent);
+            repairedCount++;
+          }
+        }
+      }
+    });
+
+    if (repairedCount > 0) {
+      setState((prev) => ({ ...prev, students: updatedStudents }));
+      pushToast(`Successfully repaired ${repairedCount} student profile details!`, 'success');
+      logAudit('STUDENT_REPAIR', `Repaired ${repairedCount} student records with true applicant details.`);
+    } else {
+      pushToast('All student directory profiles are already synchronized!', 'info');
+    }
   };
 
   return (
     <div className="space-y-4">
-      {/* Pipeline summary */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        {LEAD_STATUSES.map((s) => (
-          <button
-            key={s}
-            onClick={() => setStatusFilter(statusFilter === s ? 'All' : s)}
-            className={`rounded-2xl border p-3 text-left transition-all hover:-translate-y-0.5 hover:shadow-md ${
-              statusFilter === s ? 'border-royal-400 bg-royal-50 shadow-md' : 'border-slate-200 bg-white'
-            }`}
+      {/* Top Banner & Tab Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant={tab === 'online' ? 'primary' : 'white'}
+            onClick={() => setTab('online')}
           >
-            <div className="text-xl font-display font-extrabold text-ink-900">{pipelineValue(s)}</div>
-            <Badge tone={statusTone(s)} className="mt-1">{s}</Badge>
-          </button>
-        ))}
-      </div>
+            <Globe size={14} /> Online Web Admissions ({allApplications.length})
+          </Button>
 
-      <Card className="p-4">
-        <SectionTitle
-          icon={<UserPlus size={17} />}
-          title="Online & Front-Desk Enquiries"
-          sub="Automated GR serials (TCA-YYYY-XXXX), printable slips and WhatsApp welcome notifications"
-          right={
-            <div className="flex gap-2">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name / phone…" className="pl-8 w-48" />
-              </div>
-              <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="w-36">
-                <option>All</option>
-                {LEAD_STATUSES.map((s) => <option key={s}>{s}</option>)}
-              </Select>
-              <Button onClick={() => setShowNew(true)}><Plus size={15} /> New Enquiry</Button>
-            </div>
-          }
-        />
+          <Button
+            size="sm"
+            variant={tab === 'walkin' ? 'primary' : 'white'}
+            onClick={() => setTab('walkin')}
+          >
+            <UserPlus size={14} /> Walk-in Desk Admission
+          </Button>
 
-        {filtered.length === 0 ? (
-          <EmptyState icon={<UserPlus size={20} />} title="No enquiries match" sub="Add a new enquiry or clear the filters." />
-        ) : (
-          <div className="overflow-x-auto -mx-4 px-4">
-            <table className="w-full text-sm min-w-[820px]">
-              <thead>
-                <tr className="text-left text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-100">
-                  <th className="py-2 pr-3">Enquiry</th>
-                  <th className="py-2 pr-3">Program</th>
-                  <th className="py-2 pr-3">Source</th>
-                  <th className="py-2 pr-3">Date</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">GR</th>
-                  <th className="py-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((l) => (
-                  <tr key={l.id} className="border-b border-slate-50 hover:bg-mist/70 transition">
-                    <td className="py-2.5 pr-3">
-                      <div className="font-bold text-ink-900">{l.name}</div>
-                      <div className="text-[11px] text-slate-400">S/O {l.fatherName} • {l.phone}</div>
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      <div className="text-xs font-semibold text-slate-700">{l.program}</div>
-                      <div className="text-[10px] text-slate-400">{BRANCH_LABEL[l.branch]}</div>
-                    </td>
-                    <td className="py-2.5 pr-3 text-xs text-slate-500">{l.source}</td>
-                    <td className="py-2.5 pr-3 text-xs text-slate-500">{prettyDate(l.date)}</td>
-                    <td className="py-2.5 pr-3">
-                      <Select value={l.status} onChange={(e) => setLeadStatus(l.id, e.target.value as LeadStatus)} className="!py-1 !text-xs w-36">
-                        {LEAD_STATUSES.map((s) => <option key={s}>{s}</option>)}
-                      </Select>
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-500">{l.grNo ?? '—'}</td>
-                    <td className="py-2.5 text-right">
-                      {l.status !== 'Admitted' && l.status !== 'Closed' ? (
-                        <Button size="sm" onClick={() => setAdmitting(l)}><UserPlus size={13} /> Admit</Button>
-                      ) : l.status === 'Admitted' && l.grNo ? (
-                        <Badge tone="green">{l.grNo}</Badge>
-                      ) : (
-                        <Badge tone="slate">Closed</Badge>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleAutoRepairStudents}
+            title="Sync all applicant full names to student directory"
+          >
+            <Sparkles size={14} /> Sync Directory Names
+          </Button>
+        </div>
 
-      {/* New enquiry modal */}
-      <Modal open={showNew} onClose={() => setShowNew(false)} title="New Admission Enquiry">
-        <div className="grid sm:grid-cols-2 gap-3">
-          <Field label="Student Name"><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g. Yaseen Khan" /></Field>
-          <Field label="Father / Guardian"><Input value={form.fatherName} onChange={(e) => setForm({ ...form, fatherName: e.target.value })} placeholder="Guardian name" /></Field>
-          <Field label="Phone / WhatsApp"><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="03XX XXXXXXX" /></Field>
-          <Field label="Source">
-            <Select value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })}>
-              {['Walk-in (Front Desk)', 'WhatsApp Enquiry', 'Facebook Ad', 'Referral', 'School Banner'].map((s) => <option key={s}>{s}</option>)}
-            </Select>
-          </Field>
-          <Field label="Branch">
+        {tab === 'online' && (
+          <div className="flex items-center gap-2 w-full sm:w-auto">
             <Select
-              value={form.branch}
-              onChange={(e) => {
-                const branch = e.target.value as BranchKey;
-                setForm({ ...form, branch, program: branch === 'english' ? ENGLISH_LEVELS[0] : COACHING_PROGRAMS[0] });
-              }}
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="text-xs !py-1.5 w-32"
             >
-              <option value="english">English Language Academy</option>
-              <option value="coaching">Academic Coaching (Classes 1–12)</option>
+              <option value="all">All Status</option>
+              <option value="pending">Pending</option>
+              <option value="enrolled">Enrolled</option>
             </Select>
-          </Field>
-          <Field label="Program / Level">
-            <Select value={form.program} onChange={(e) => setForm({ ...form, program: e.target.value })}>
-              {(form.branch === 'english' ? ENGLISH_LEVELS : COACHING_PROGRAMS).map((p) => <option key={p}>{p}</option>)}
-            </Select>
-          </Field>
-          <div className="sm:col-span-2">
-            <Field label="Notes"><Textarea rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Fee negotiation, preferred batch, entry test…" /></Field>
-          </div>
-        </div>
-        <div className="flex justify-end gap-2 mt-4">
-          <Button variant="white" onClick={() => setShowNew(false)}>Cancel</Button>
-          <Button onClick={saveLead}><Plus size={15} /> Add to Pipeline</Button>
-        </div>
-      </Modal>
 
-      {/* Admit modal */}
-      <Modal open={!!admitting} onClose={() => setAdmitting(null)} title="Confirm Admission">
-        {admitting && (
-          <div className="space-y-4">
-            <div className="rounded-xl bg-royal-50 border border-royal-100 p-4">
-              <div className="text-sm font-bold text-ink-900">{admitting.name} <span className="text-slate-400 font-medium">S/O {admitting.fatherName}</span></div>
-              <div className="text-xs text-slate-500 mt-1">{admitting.program} • {BRANCH_LABEL[admitting.branch]}</div>
-              <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                <div className="bg-white rounded-lg p-2.5 border border-royal-100">
-                  <div className="text-[10px] uppercase font-bold text-slate-400">Auto GR Serial</div>
-                  <div className="font-mono font-bold text-royal-600">{grSerial(new Date().getFullYear(), state.counters.gr)}</div>
-                </div>
-                <div className="bg-white rounded-lg p-2.5 border border-royal-100">
-                  <div className="text-[10px] uppercase font-bold text-slate-400">Monthly Fee</div>
-                  <div className="font-bold text-ink-900">Rs {feeForProgram(admitting.branch, admitting.program).toLocaleString()}</div>
-                </div>
-              </div>
-            </div>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              On confirmation the student is added to the master directory, the admissions pipeline is updated, and you can
-              instantly print the admission slip and fire the WhatsApp welcome notification to the family.
-            </p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button variant="white" onClick={() => setAdmitting(null)}>Cancel</Button>
-              <Button variant="outline" onClick={() => admitLead(false, false)}>Admit Only</Button>
-              <Button variant="dark" onClick={() => admitLead(false, true)}><Printer size={14} /> Admit + Slip</Button>
-              <Button onClick={() => admitLead(true, true)}><MessageCircle size={14} /> Admit + Slip + WhatsApp</Button>
+            <div className="relative w-full sm:w-64">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search name, App ID, GR, CNIC..."
+                className="pl-8 text-xs !py-1.5"
+              />
             </div>
           </div>
         )}
-      </Modal>
-
-      <div className="flex items-center gap-2 text-[11px] text-slate-400">
-        <FileText size={12} />
-        GR serial format: <span className="font-mono font-bold">TCA-YYYY-XXXX</span> • next serial <span className="font-mono font-bold text-royal-600">{grSerial(new Date().getFullYear(), state.counters.gr)}</span>
       </div>
+
+      {/* TAB 1: ONLINE APPLICATIONS FEED */}
+      {tab === 'online' && (
+        <Card className="p-4">
+          <SectionTitle
+            icon={<Globe size={18} className="text-royal-600" />}
+            title="Online Applications Feed"
+            sub="Live form submissions from the TCA admission portal. Verify details and convert to enrolled students."
+          />
+
+          {filteredApps.length === 0 ? (
+            <EmptyState
+              icon={<Users size={24} />}
+              title="No Admission Applications Found"
+              sub="Try adjusting your search criteria or filter."
+            />
+          ) : (
+            <div className="overflow-x-auto mt-3">
+              <table className="w-full text-left text-xs min-w-[700px]">
+                <thead>
+                  <tr className="text-[10px] uppercase font-bold text-slate-400 border-b border-slate-100">
+                    <th className="py-2.5 pr-3">App ID</th>
+                    <th className="py-2.5 pr-3">Applicant Name</th>
+                    <th className="py-2.5 pr-3">CNIC / B-Form</th>
+                    <th className="py-2.5 pr-3">Applied Grade</th>
+                    <th className="py-2.5 pr-3">Contact</th>
+                    <th className="py-2.5 pr-3">Status</th>
+                    <th className="py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-50 font-medium">
+                  {filteredApps.map((a: any) => {
+                    const appId = getAppId(a);
+                    const appName = getAppName(a);
+                    const father = getFatherName(a);
+                    const isEnrolled = (a.status || '').toLowerCase() === 'enrolled';
+
+                    return (
+                      <tr key={a.id || appId} className="hover:bg-slate-50/80 transition">
+                        <td className="py-3 pr-3 font-mono font-bold text-royal-600">
+                          {appId}
+                          {a.enrolledGr && (
+                            <div className="text-[10px] font-mono text-emerald-600 font-extrabold">
+                              GR: {a.enrolledGr}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <div className="font-extrabold text-slate-900 text-xs">{appName}</div>
+                          <div className="text-[10px] text-slate-500">
+                            S/O {father} • {a.gender || 'Male'} {a.age ? `(Age: ${a.age})` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 pr-3 font-mono text-slate-600">{a.cnic || a.bForm || '—'}</td>
+                        <td className="py-3 pr-3">
+                          <Badge tone="blue">{getAppGrade(a)}</Badge>
+                        </td>
+                        <td className="py-3 pr-3 font-mono text-slate-600">{getAppPhone(a) || 'N/A'}</td>
+                        <td className="py-3 pr-3">
+                          <Badge tone={isEnrolled ? 'green' : 'amber'}>
+                            {isEnrolled ? 'Enrolled' : 'Pending'}
+                          </Badge>
+                        </td>
+                        <td className="py-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="white"
+                              onClick={() => setSelectedApp(a)}
+                              className="!py-1 !px-2 text-xs"
+                              title="View full admission profile"
+                            >
+                              <Eye size={12} /> View
+                            </Button>
+
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => printHtml(admissionFormHtml(a))}
+                              className="!py-1 !px-2 text-xs"
+                              title="Print Application Form"
+                            >
+                              <Printer size={12} />
+                            </Button>
+
+                            {!isEnrolled ? (
+                              <Button
+                                size="sm"
+                                variant="success"
+                                onClick={() => handleEnrollApplicant(a)}
+                                className="!py-1 !px-2 text-xs"
+                              >
+                                <UserCheck size={12} /> Enroll
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleEnrollApplicant(a)}
+                                title="Re-sync applicant details to Student Directory"
+                                className="!py-1 !px-2 text-xs"
+                              >
+                                <RefreshCw size={12} /> Re-Sync
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* TAB 2: WALK-IN DESK ADMISSION */}
+      {tab === 'walkin' && (
+        <Card className="p-5">
+          <SectionTitle
+            icon={<UserPlus size={18} className="text-royal-600" />}
+            title="Walk-in Student Registration"
+            sub="Register a student directly at the campus admission desk with auto-assigned GR and instant directory enrollment."
+          />
+
+          <div className="mt-4 space-y-5 text-xs">
+            {/* Auto Assignment Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-royal-50/60 rounded-2xl border border-royal-100">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-royal-600 text-white flex items-center justify-center font-bold text-sm shadow-xs">
+                  GR
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold text-royal-700 uppercase tracking-wider">
+                    Auto-Assigned Student GR Number
+                  </div>
+                  <div className="text-base font-extrabold font-mono text-royal-950">
+                    {nextSequentialGr}
+                  </div>
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Assigned App ID
+                </div>
+                <div className="text-xs font-bold font-mono text-slate-700">
+                  {nextWalkinAppId}
+                </div>
+              </div>
+            </div>
+
+            {/* Section 1: Personal Information */}
+            <div className="space-y-3">
+              <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-1.5 flex items-center gap-2">
+                <Users size={14} className="text-royal-600" /> Personal & Guardian Details
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
+                <Field label="Student Full Name *">
+                  <Input
+                    value={walkinForm.fullName}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, fullName: e.target.value })}
+                    placeholder="e.g. Muhammad Ali Khan"
+                  />
+                </Field>
+
+                <Field label="Father / Guardian Name *">
+                  <Input
+                    value={walkinForm.fatherName}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, fatherName: e.target.value })}
+                    placeholder="e.g. Tariq Khan"
+                  />
+                </Field>
+
+                <Field label="Gender">
+                  <Select
+                    value={walkinForm.gender}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, gender: e.target.value })}
+                  >
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                  </Select>
+                </Field>
+
+                <Field label="Date of Birth">
+                  <Input
+                    type="date"
+                    value={walkinForm.dob}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, dob: e.target.value })}
+                  />
+                </Field>
+
+                <Field label="CNIC / B-Form Number">
+                  <Input
+                    value={walkinForm.cnic}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, cnic: e.target.value })}
+                    placeholder="42101-1234567-1"
+                  />
+                </Field>
+
+                <Field label="Previous Qualification / School">
+                  <Input
+                    value={walkinForm.qualification}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, qualification: e.target.value })}
+                    placeholder="e.g. 8th Pass / The Citizens Foundation"
+                  />
+                </Field>
+              </div>
+            </div>
+
+            {/* Section 2: Contact Information */}
+            <div className="space-y-3">
+              <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-1.5 flex items-center gap-2">
+                <Phone size={14} className="text-royal-600" /> Contact & Residence
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <Field label="Primary Mobile / WhatsApp *">
+                  <Input
+                    value={walkinForm.phone}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, phone: e.target.value })}
+                    placeholder="03001234567"
+                  />
+                </Field>
+
+                <Field label="Emergency / Guardian Phone">
+                  <Input
+                    value={walkinForm.guardianPhone}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, guardianPhone: e.target.value })}
+                    placeholder="03211234567"
+                  />
+                </Field>
+
+                <Field label="Residential Address">
+                  <Input
+                    value={walkinForm.address}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, address: e.target.value })}
+                    placeholder="House / Street, Area, Karachi"
+                  />
+                </Field>
+              </div>
+            </div>
+
+            {/* Section 3: Academic Program & Campus */}
+            <div className="space-y-3">
+              <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-1.5 flex items-center gap-2">
+                <GraduationCap size={14} className="text-royal-600" /> Academic Program & Shift
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <Field label="Program / Grade Applied">
+                  <Select
+                    value={walkinForm.grade}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, grade: e.target.value })}
+                  >
+                    <option value="Matric Science - Class 9">Matric Science - Class 9</option>
+                    <option value="Matric Science - Class 10">Matric Science - Class 10</option>
+                    <option value="FSc Pre-Medical - Year 1">FSc Pre-Medical - Year 1</option>
+                    <option value="FSc Pre-Engineering - Year 1">FSc Pre-Engineering - Year 1</option>
+                    <option value="ICS Computer Science - Year 1">ICS Computer Science - Year 1</option>
+                    <option value="Spoken English - Level 1 (Beginner)">Spoken English - Level 1 (Beginner)</option>
+                    <option value="Spoken English - Level 2 (Intermediate)">Spoken English - Level 2 (Intermediate)</option>
+                    <option value="IELTS Academic Preparation">IELTS Academic Preparation</option>
+                  </Select>
+                </Field>
+
+                <Field label="Campus / Wing">
+                  <Select
+                    value={walkinForm.branch}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, branch: e.target.value as BranchKey })}
+                  >
+                    <option value="campus_1">Campus 1 (Main Campus)</option>
+                    <option value="campus_2">Campus 2 (Science Wing)</option>
+                    <option value="english">English Language Center</option>
+                  </Select>
+                </Field>
+
+                <Field label="Shift Preference">
+                  <Select
+                    value={walkinForm.shift}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, shift: e.target.value })}
+                  >
+                    <option value="Morning">Morning (8:00 AM – 1:30 PM)</option>
+                    <option value="Afternoon">Afternoon (2:00 PM – 6:00 PM)</option>
+                    <option value="Evening">Evening (6:30 PM – 9:30 PM)</option>
+                  </Select>
+                </Field>
+              </div>
+            </div>
+
+            {/* Section 4: Fee Structure & Concessions */}
+            <div className="space-y-3">
+              <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-1.5 flex items-center gap-2">
+                <FileText size={14} className="text-royal-600" /> Tuition Fee & Concessions
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 bg-slate-50/70 p-3.5 rounded-2xl border border-slate-100">
+                <Field label="Standard Monthly Tuition (PKR)">
+                  <Input
+                    type="number"
+                    value={walkinForm.monthlyFee}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, monthlyFee: Number(e.target.value) })}
+                  />
+                </Field>
+
+                <Field label="Scholarship / Monthly Concession (PKR)">
+                  <Input
+                    type="number"
+                    value={walkinForm.discount}
+                    onChange={(e) => setWalkinForm({ ...walkinForm, discount: Number(e.target.value) })}
+                  />
+                </Field>
+
+                <div className="flex flex-col justify-end pb-1">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase">Net Monthly Fee</span>
+                  <div className="text-base font-extrabold text-emerald-700 font-mono">
+                    {formatPKR(Math.max(0, walkinForm.monthlyFee - walkinForm.discount))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Form Action Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
+              <Button
+                variant="white"
+                onClick={() => setWalkinForm(INITIAL_WALKIN_FORM)}
+                disabled={isSubmittingWalkin}
+              >
+                <RotateCcw size={14} /> Clear Form
+              </Button>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => handleWalkinSubmit(true)}
+                  disabled={isSubmittingWalkin}
+                >
+                  <Printer size={14} /> Register & Print Form
+                </Button>
+
+                <Button
+                  variant="success"
+                  onClick={() => handleWalkinSubmit(false)}
+                  disabled={isSubmittingWalkin}
+                >
+                  <UserCheck size={14} /> Register & Enroll Immediately
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {/* Applicant Detail Modal */}
+      {selectedApp && (
+        <Modal
+          open={!!selectedApp}
+          onClose={() => setSelectedApp(null)}
+          title={`Application Details — ${getAppId(selectedApp)}`}
+          wide
+        >
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-100">
+              <div className="flex items-center gap-3">
+                <Avatar name={getAppName(selectedApp)} tone={2} size={42} />
+                <div>
+                  <div className="font-extrabold text-slate-900 text-sm">
+                    {getAppName(selectedApp)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-semibold">
+                    Father: {getFatherName(selectedApp)} • CNIC: {selectedApp.cnic || '—'}
+                  </div>
+                </div>
+              </div>
+              <Badge tone={(selectedApp.status || '').toLowerCase() === 'enrolled' ? 'green' : 'amber'}>
+                {selectedApp.status || 'Pending'}
+              </Badge>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5 p-1">
+              <div>
+                <span className="text-slate-400 block text-[10px] font-bold uppercase">Phone / WhatsApp</span>
+                <span className="font-bold text-slate-800 font-mono">{getAppPhone(selectedApp) || 'N/A'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] font-bold uppercase">Applied Program</span>
+                <span className="font-bold text-slate-800">{getAppGrade(selectedApp)}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] font-bold uppercase">Shift Preference</span>
+                <span className="font-bold text-slate-800">{selectedApp.shift || 'Afternoon'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] font-bold uppercase">Date of Birth</span>
+                <span className="font-bold text-slate-800 font-mono">{selectedApp.dob || '—'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] font-bold uppercase">Residential Address</span>
+                <span className="font-bold text-slate-800">{selectedApp.address || '—'}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] font-bold uppercase">Assigned Student GR</span>
+                <span className="font-bold text-royal-600 font-mono">
+                  {selectedApp.enrolledGr || nextSequentialGr}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3.5 border-t border-slate-100">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => printHtml(admissionFormHtml(selectedApp))}
+              >
+                <Printer size={14} /> Print Admission Form
+              </Button>
+
+              <div className="flex items-center gap-2">
+                <Button variant="white" size="sm" onClick={() => setSelectedApp(null)}>
+                  Close
+                </Button>
+                <Button variant="success" size="sm" onClick={() => handleEnrollApplicant(selectedApp)}>
+                  <UserCheck size={14} /> Confirm & Save to Student Directory
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
-}
+};

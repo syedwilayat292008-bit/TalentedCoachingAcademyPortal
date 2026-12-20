@@ -1,207 +1,460 @@
-import { AlertTriangle, CheckCircle2, MessageCircle, Printer, Wallet } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { Badge, Button, Card, EmptyState, Field, Input, SectionTitle, Select, statusTone } from '../components/ui';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  MessageCircle,
+  Printer,
+  Wallet,
+  Search
+} from 'lucide-react';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  SectionTitle,
+  Select
+} from '../components/ui';
 import { useStore } from '../lib/store';
-import type { FeePayment, PayMethod } from '../lib/types';
+import type { FeePayment, PayMethod, Student } from '../lib/types';
 import { printHtml, receiptHtml, RECEIPT_CSS } from '../lib/print';
-import { CAMPUS, formatPKR, isoDate, prettyDate, receiptSerial, SESSION_MONTHS, studentWaMessage } from '../lib/utils';
+import {
+  CAMPUS,
+  formatPKR,
+  isoDate,
+  prettyDate,
+  SESSION_MONTHS,
+  cleanPkPhone
+} from '../lib/utils';
 
 const METHODS: PayMethod[] = ['Cash', 'Bank Transfer', 'JazzCash', 'EasyPaisa'];
 
-export function Finance() {
-  const { state, setState, pushToast, logAudit, desk } = useStore();
+export const Finance: React.FC = () => {
+  const { state, setState, queueMutation, logAudit, pushToast } = useStore();
   const today = isoDate();
 
-  const activeStudents = state.students.filter((s) => s.status === 'Active');
-  const [studentId, setStudentId] = useState(activeStudents[0]?.id ?? '');
+  const allPayments = useMemo(
+    () => state.payments || (state as any).fees || [],
+    [state.payments, (state as any).fees]
+  );
+
+  const getBranchLabel = (b?: string) => {
+    if (!b) return 'General Campus';
+    return typeof b === 'string' ? b.replace(/_/g, ' ') : 'General Campus';
+  };
+
+  const getStudentName = (s: Student) =>
+    (s.fullName || (s as any).studentName || s.name || 'Unknown Student').trim();
+  const getStudentId = (s: Student) => s.grNumber || s.id || 'N/A';
+  const getStudentDues = (s: Student) => s.balanceDue ?? (s as any).outstanding ?? 0;
+
+  const activeStudents = useMemo(
+    () => (state.students || []).filter((s) => (s.status || 'Active').toLowerCase() === 'active'),
+    [state.students]
+  );
+
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentId, setStudentId] = useState<string>(activeStudents[0]?.id ?? '');
   const [months, setMonths] = useState<string[]>(['December']);
   const [method, setMethod] = useState<PayMethod>('Cash');
   const [concessionOverride, setConcessionOverride] = useState<number | null>(null);
   const [notes, setNotes] = useState('');
-  const [lastPayment, setLastPayment] = useState<{ payment: FeePayment; studentName: string; whatsapp: string } | null>(null);
+  const [lastPayment, setLastPayment] = useState<{
+    payment: FeePayment;
+    studentName: string;
+    whatsapp: string;
+  } | null>(null);
 
-  const student = state.students.find((s) => s.id === studentId) ?? null;
-  const visibleMonths = SESSION_MONTHS.slice(0, 9); // April – December of current session
-  const concession = concessionOverride ?? student?.concession ?? 0;
-  const amount = student ? months.length * (student.monthlyFee - concession) : 0;
+  // Search Filter covering Name, GR, App ID, Phone, CNIC
+  const searchedStudents = useMemo(() => {
+    if (!studentSearch.trim()) return activeStudents;
+    const q = studentSearch.toLowerCase().trim();
+    return activeStudents.filter((s) => {
+      const name = getStudentName(s).toLowerCase();
+      const gr = getStudentId(s).toLowerCase();
+      const appId = ((s as any).applicationId || '').toLowerCase();
+      const appLogin = ((s as any).appLoginId || '').toLowerCase();
+      const phone = (s.phone || s.guardianPhone || s.whatsapp || '').toLowerCase();
+      const cnic = ((s as any).cnic || '').toLowerCase();
+      const father = ((s as any).fatherName || '').toLowerCase();
 
-  const todayPayments = state.payments.filter((p) => p.date === today);
-  const todayTotal = todayPayments.reduce((s, p) => s + p.amount, 0);
-  const byMethod = METHODS.map((m) => ({ m, total: todayPayments.filter((p) => p.method === m).reduce((s, p) => s + p.amount, 0) }));
+      return (
+        name.includes(q) ||
+        gr.includes(q) ||
+        appId.includes(q) ||
+        appLogin.includes(q) ||
+        phone.includes(q) ||
+        cnic.includes(q) ||
+        father.includes(q)
+      );
+    });
+  }, [activeStudents, studentSearch]);
+
+  // Auto-Select student on load or search change
+  useEffect(() => {
+    if (searchedStudents.length > 0) {
+      const isCurrentInSearch = searchedStudents.some((s) => s.id === studentId);
+      if (!isCurrentInSearch) {
+        setStudentId(searchedStudents[0].id);
+      }
+    } else {
+      setStudentId('');
+    }
+  }, [searchedStudents, studentId]);
+
+  const student = useMemo(
+    () => (state.students || []).find((s) => s.id === studentId) ?? null,
+    [state.students, studentId]
+  );
+
+  const visibleMonths = SESSION_MONTHS.slice(0, 9);
+  const studentMonthlyFee = student?.monthlyFee ?? 2500;
+  const rawConcession = concessionOverride !== null ? concessionOverride : (student?.discount ?? 0);
+  const concession = Math.max(0, Math.min(studentMonthlyFee, rawConcession));
+  const perMonthPayable = Math.max(0, studentMonthlyFee - concession);
+  const amount = months.length * perMonthPayable;
+
+  const todayPayments = useMemo(
+    () => allPayments.filter((p: any) => (p.paymentDate || p.date || '').startsWith(today)),
+    [allPayments, today]
+  );
+
+  const todayTotal = todayPayments.reduce((s: number, p: any) => s + (p.amountPaid ?? p.amount ?? 0), 0);
+
+  const byMethod = useMemo(
+    () => METHODS.map((m) => ({
+      m,
+      total: todayPayments
+        .filter((p: any) => (p.paymentMethod || p.method || '').toLowerCase() === m.toLowerCase())
+        .reduce((s: number, p: any) => s + (p.amountPaid ?? p.amount ?? 0), 0)
+    })),
+    [todayPayments]
+  );
 
   const defaulters = useMemo(
-    () => state.students.filter((s) => s.status === 'Active' && s.outstanding > 0).sort((a, b) => b.outstanding - a.outstanding),
-    [state.students],
+    () => (state.students || [])
+      .filter((s) => (s.status || 'Active').toLowerCase() === 'active' && getStudentDues(s) > 0)
+      .sort((a, b) => getStudentDues(b) - getStudentDues(a)),
+    [state.students]
   );
 
   const toggleMonth = (m: string) => {
     setMonths((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]));
   };
 
+  const createStudentWaLink = (st: Student, msg: string) => {
+    const rawNumber = st.guardianPhone || st.whatsapp || st.phone || '';
+    const cleanNumber = cleanPkPhone(rawNumber);
+    return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(msg)}`;
+  };
+
   const collect = async () => {
-    if (!student) return;
-    if (months.length === 0) {
-      pushToast('Select at least one fee month.', 'error');
+    if (!student) {
+      pushToast('Please select a student from the directory.', 'danger');
       return;
     }
-    const seq = state.counters.receipt;
-    const payment: FeePayment = {
-      id: `PAY-${seq}`,
-      receiptNo: receiptSerial(new Date().getFullYear(), seq),
+    if (months.length === 0) {
+      pushToast('Please select at least one fee month.', 'danger');
+      return;
+    }
+
+    const studentName = getStudentName(student);
+    const grNumber = getStudentId(student);
+    const dues = getStudentDues(student);
+
+    const branchTag = ((state.session as any)?.branch || student.branch || 'C1').replace(/_/g, '');
+    const timestampSeq = Date.now().toString().slice(-5);
+    const receiptNo = `TCA-${branchTag}-${new Date().getFullYear()}-${timestampSeq}`;
+    const paymentId = `PAY-${Date.now()}`;
+    const newRemainingDues = Math.max(0, dues - amount);
+
+    const paymentRecord: FeePayment = {
+      id: paymentId,
+      receiptNumber: receiptNo,
+      receiptNo: receiptNo,
       studentId: student.id,
-      date: today,
-      months: [...months],
-      amount,
-      concession: concession * months.length,
-      method,
-      cashier: desk?.name ?? 'Front Desk',
-      notes,
-      whatsappSent: false,
+      studentName: studentName,
+      grNumber: grNumber,
+      branch: student.branch,
+      batch: student.batch || '2026-2027',
+      month: months.join(', '),
+      months: months,
+      tuitionFee: studentMonthlyFee * months.length,
+      admissionFee: 0,
+      examFee: 0,
+      materialsFee: 0,
+      discount: concession * months.length,
+      totalPayable: amount,
+      amountPaid: amount,
+      amount: amount,
+      balanceRemaining: newRemainingDues,
+      paymentMethod: method,
+      method: method,
+      paymentDate: new Date().toISOString(),
+      date: new Date().toISOString(),
+      collectedBy: (state.session as any)?.operatorName || 'Cashier Terminal',
+      status: 'COLLECTED',
+      notes: notes.trim() || undefined
     };
+
+    const updatedStudent: Student = {
+      ...student,
+      balanceDue: newRemainingDues,
+      outstanding: newRemainingDues,
+      lastFeePaidMonth: months[months.length - 1]
+    };
+
+    queueMutation('fees', paymentId, 'set', paymentRecord);
+    queueMutation('students', student.id, 'set', updatedStudent);
+
     setState((prev) => ({
       ...prev,
-      payments: [payment, ...prev.payments],
-      students: prev.students.map((s) => (s.id === student.id ? { ...s, outstanding: Math.max(0, s.outstanding - amount) } : s)),
-      counters: { ...prev.counters, receipt: seq + 1 },
+      students: prev.students.map((s) => (s.id === student.id ? updatedStudent : s)),
+      payments: [paymentRecord, ...(prev.payments || [])],
+      fees: [paymentRecord, ...((prev as any).fees || [])]
     }));
-    logAudit('Fee collected', `${formatPKR(amount)} — ${student.name} (${months.join(', ')}) via ${method}`);
-    pushToast(`Receipt ${payment.receiptNo} issued for ${formatPKR(amount)}.`);
 
-    const waMsg = `*${CAMPUS.name} — Fee Receipt*\nReceipt: ${payment.receiptNo}\nStudent: ${student.name} (${student.id})\nMonths: ${months.join(', ')}\nAmount Paid: ${formatPKR(amount)}\nMethod: ${method}\n\nJazakAllah! Helpline & WhatsApp: ${CAMPUS.helpline}`;
-    setLastPayment({ payment, studentName: student.name, whatsapp: studentWaMessage(student, waMsg) });
+    logAudit('FEE_COLLECTION', `Fee collected: ${formatPKR(amount)} from ${studentName} (${grNumber}) via ${method}`);
+    pushToast(`Fee collected for ${studentName} (${formatPKR(amount)})`, 'success');
 
-    const html = await receiptHtml(payment, student);
-    printHtml(`Receipt ${payment.receiptNo}`, html, RECEIPT_CSS);
-  };
+    const waMsg =
+      `*${CAMPUS.name} — OFFICIAL FEE RECEIPT*\n` +
+      `Receipt No: *${paymentRecord.receiptNumber}*\n` +
+      `Student Name: *${studentName}* (GR: *${grNumber}*)\n` +
+      `Months Covered: *${months.join(', ')}*\n` +
+      `Amount Paid: *${formatPKR(amount)}*\n` +
+      `Payment Mode: *${method}*\n` +
+      `Remaining Balance: *${formatPKR(newRemainingDues)}*\n\n` +
+      `_JazakAllah! For queries, contact helpline: ${CAMPUS.helpline}_`;
 
-  const markWaSent = (receiptNo: string) => {
-    setState((prev) => ({ ...prev, payments: prev.payments.map((p) => (p.receiptNo === receiptNo ? { ...p, whatsappSent: true } : p)) }));
-    pushToast('Receipt marked as sent on WhatsApp.', 'info');
-  };
+    const waLink = createStudentWaLink(student, waMsg);
 
-  const reminder = (id: string) => {
-    const s = state.students.find((x) => x.id === id);
-    if (!s) return;
-    const msg = `*${CAMPUS.name} — Overdue Fee Reminder*\n\nDear parent of ${s.name} (${s.id}),\n\nOur records show outstanding dues of *${formatPKR(s.outstanding)}*. Kindly clear them at the front desk (Cash / Bank / JazzCash / EasyPaisa) to avoid gate-entry blocks.\n\nHelpline & WhatsApp: ${CAMPUS.helpline}\nCampus: ${CAMPUS.address}`;
-    window.open(studentWaMessage(s, msg), '_blank');
-    logAudit('Overdue reminder', `WhatsApp reminder sent to ${s.name} (${formatPKR(s.outstanding)})`);
+    setLastPayment({
+      payment: paymentRecord,
+      studentName: studentName,
+      whatsapp: waLink
+    });
+
+    try {
+      const html = await receiptHtml(paymentRecord, updatedStudent);
+      printHtml(`Receipt ${paymentRecord.receiptNumber}`, html, RECEIPT_CSS);
+    } catch (err) {
+      console.warn('Print preview deferred:', err);
+    }
+
+    setNotes('');
+    setConcessionOverride(null);
   };
 
   return (
     <div className="grid xl:grid-cols-5 gap-4">
-      {/* Cashier terminal */}
+      {/* Cashier POS Terminal */}
       <Card className="p-4 xl:col-span-2">
-        <SectionTitle icon={<Wallet size={17} />} title="Cashier Terminal" sub="Single & multi-month collections • 80mm thermal POS receipts" />
-        <div className="space-y-3">
-          <Field label="Student">
-            <Select value={studentId} onChange={(e) => { setStudentId(e.target.value); setConcessionOverride(null); }}>
-              {activeStudents.map((s) => <option key={s.id} value={s.id}>{s.name} — {s.id} ({s.program})</option>)}
+        <SectionTitle
+          icon={<Wallet size={17} />}
+          title="Cashier Terminal"
+          sub="Single & multi-month collections • 80mm thermal POS receipts"
+        />
+
+        <div className="space-y-3 mt-3">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Search student by name, App ID, GR, phone..."
+              value={studentSearch}
+              onChange={(e) => setStudentSearch(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-royal-500 font-semibold"
+            />
+          </div>
+
+          <Field label="Selected Student">
+            <Select
+              value={studentId}
+              onChange={(e) => {
+                setStudentId(e.target.value);
+                setConcessionOverride(null);
+              }}
+            >
+              {searchedStudents.length === 0 ? (
+                <option value="">No matching student found</option>
+              ) : (
+                searchedStudents.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {getStudentName(s)} — {getStudentId(s)} ({(s as any).applicationId ? `App: ${(s as any).applicationId}` : s.batch || '2026-2027'})
+                  </option>
+                ))
+              )}
             </Select>
           </Field>
+
           {student && (
-            <div className="rounded-xl bg-mist border border-slate-100 p-3 flex justify-between text-xs">
-              <span className="text-slate-500">Monthly fee: <b className="text-ink-900">{formatPKR(student.monthlyFee)}</b></span>
-              <span className="text-slate-500">Dues: <b className={student.outstanding > 0 ? 'text-rose-600' : 'text-emerald-600'}>{formatPKR(student.outstanding)}</b></span>
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex justify-between text-xs">
+              <span className="text-slate-500 font-semibold">
+                Monthly fee: <b className="text-slate-900">{formatPKR(student.monthlyFee ?? 2500)}</b>
+              </span>
+              <span className="text-slate-500 font-semibold">
+                Current Dues:{' '}
+                <b className={getStudentDues(student) > 0 ? 'text-rose-600' : 'text-emerald-600'}>
+                  {formatPKR(getStudentDues(student))}
+                </b>
+              </span>
             </div>
           )}
-          <Field label="Fee Months (multi-select)">
+
+          <Field label="Fee Months (Multi-Select)">
             <div className="flex flex-wrap gap-1.5">
-              {visibleMonths.map((m) => (
-                <button
-                  key={m}
-                  onClick={() => toggleMonth(m)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
-                    months.includes(m) ? 'bg-royal-500 border-royal-500 text-white shadow-sm' : 'bg-white border-slate-200 text-slate-500 hover:border-royal-300'
-                  }`}
-                >
-                  {m}
-                </button>
-              ))}
+              {visibleMonths.map((m) => {
+                const isSelected = months.includes(m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => toggleMonth(m)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
+                      isSelected
+                        ? 'bg-royal-500 border-royal-500 text-white shadow-sm'
+                        : 'bg-white border-slate-200 text-slate-500 hover:border-royal-300'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                );
+              })}
             </div>
           </Field>
+
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Concession / month">
-              <Input type="number" min={0} value={concession} onChange={(e) => setConcessionOverride(Number(e.target.value))} />
+            <Field label="Concession / Month">
+              <Input
+                type="number"
+                min={0}
+                max={studentMonthlyFee}
+                value={concession}
+                onChange={(e) => setConcessionOverride(Math.max(0, Number(e.target.value)))}
+              />
             </Field>
-            <Field label="Method">
+
+            <Field label="Payment Method">
               <Select value={method} onChange={(e) => setMethod(e.target.value as PayMethod)}>
-                {METHODS.map((m) => <option key={m}>{m}</option>)}
+                {METHODS.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
               </Select>
             </Field>
           </div>
-          <Field label="Notes (optional)"><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. partial advance for January" /></Field>
 
-          <div className="rounded-2xl bg-ink-900 text-white p-4 flex items-center justify-between">
+          <Field label="Notes (Optional)">
+            <Input
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="e.g. advance payment, discount approved by director"
+            />
+          </Field>
+
+          <div className="rounded-2xl bg-slate-900 text-white p-4 flex items-center justify-between shadow-lg">
             <div>
-              <div className="text-[10px] uppercase tracking-widest text-slate-400 font-bold">Payable Now</div>
-              <div className="font-display text-2xl font-extrabold tabular-nums">{formatPKR(amount)}</div>
-              <div className="text-[10px] text-slate-400">{months.length || 0} month(s) × {student ? formatPKR(student.monthlyFee - concession) : '—'}</div>
+              <div className="text-[10px] uppercase tracking-widest text-slate-400 font-bold">
+                Payable Total
+              </div>
+              <div className="font-display text-2xl font-extrabold tabular-nums text-white">
+                {formatPKR(amount)}
+              </div>
+              <div className="text-[10px] text-slate-400">
+                {months.length} month(s) × {student ? formatPKR(perMonthPayable) : '—'}
+              </div>
             </div>
-            <Button onClick={collect} disabled={!student || months.length === 0} className="!bg-emerald-500 hover:!bg-emerald-600 !shadow-emerald-500/30">
+
+            <Button
+              onClick={collect}
+              disabled={!student || months.length === 0}
+              className="!bg-emerald-500 hover:!bg-emerald-600 text-white font-bold"
+            >
               <Printer size={15} /> Collect & Print
             </Button>
           </div>
 
           {lastPayment && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 flex items-center gap-3">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 flex items-center gap-3 animate-fadeIn">
               <CheckCircle2 size={18} className="text-emerald-600 shrink-0" />
               <div className="flex-1 text-xs">
-                <div className="font-bold text-emerald-800">Receipt {lastPayment.payment.receiptNo} — {formatPKR(lastPayment.payment.amount)}</div>
-                <div className="text-emerald-700">{lastPayment.studentName} • {lastPayment.payment.months.join(', ')}</div>
+                <div className="font-bold text-emerald-800">
+                  Receipt {lastPayment.payment.receiptNumber} — {formatPKR(lastPayment.payment.amountPaid || 0)}
+                </div>
+                <div className="text-emerald-700">
+                  {lastPayment.studentName} • {lastPayment.payment.month}
+                </div>
               </div>
-              <a href={lastPayment.whatsapp} target="_blank" rel="noreferrer" onClick={() => markWaSent(lastPayment.payment.receiptNo)}>
-                <Button size="sm" className="!bg-emerald-600 hover:!bg-emerald-700"><MessageCircle size={13} /> WhatsApp Receipt</Button>
+
+              <a href={lastPayment.whatsapp} target="_blank" rel="noreferrer">
+                <Button size="sm" className="!bg-emerald-600 hover:!bg-emerald-700 text-white">
+                  <MessageCircle size={13} /> WhatsApp
+                </Button>
               </a>
             </div>
           )}
         </div>
       </Card>
 
+      {/* Analytics, Defaulters & Audit Trail */}
       <div className="xl:col-span-3 space-y-4">
-        {/* Today's summary */}
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          <Card className="p-3.5 col-span-2 lg:col-span-1 bg-gradient-to-br from-royal-500 to-royal-600 !border-0 text-white">
+          <Card className="p-3.5 col-span-2 lg:col-span-1 bg-gradient-to-br from-royal-500 to-royal-600 !border-0 text-white shadow-md">
             <div className="text-[10px] uppercase tracking-widest font-bold text-royal-100">Today</div>
             <div className="font-display text-xl font-extrabold mt-1">{formatPKR(todayTotal)}</div>
-            <div className="text-[10px] text-royal-100 mt-0.5">{todayPayments.length} receipts</div>
+            <div className="text-[10px] text-royal-100 mt-0.5">{todayPayments.length} receipts issued</div>
           </Card>
+
           {byMethod.map(({ m, total }) => (
             <Card key={m} className="p-3.5">
               <div className="text-[10px] uppercase tracking-wide font-bold text-slate-400">{m}</div>
-              <div className="font-display text-lg font-extrabold text-ink-900 mt-1">{formatPKR(total)}</div>
+              <div className="font-display text-lg font-extrabold text-slate-900 mt-1">{formatPKR(total)}</div>
             </Card>
           ))}
         </div>
 
-        {/* Defaulter tracker */}
         <Card className="p-4">
           <SectionTitle
             icon={<AlertTriangle size={17} />}
             title="Defaulter Tracker"
-            sub="Overdue balances with one-tap WhatsApp reminders — gate scanner flags these at entry"
-            right={<Badge tone="red">{formatPKR(defaulters.reduce((s, d) => s + d.outstanding, 0))} total</Badge>}
+            sub="Outstanding balances with 1-tap WhatsApp reminders"
+            right={
+              <Badge tone="red">
+                {formatPKR(defaulters.reduce((s, d) => s + getStudentDues(d), 0))} Total Due
+              </Badge>
+            }
           />
+
           {defaulters.length === 0 ? (
-            <EmptyState icon={<CheckCircle2 size={20} />} title="No defaulters" sub="Every active student is clear. Well managed!" />
+            <EmptyState
+              icon={<CheckCircle2 size={20} />}
+              title="Zero Overdue Balances"
+              sub="Every active student is financially cleared across all campuses."
+            />
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto mt-2">
               <table className="w-full text-sm min-w-[560px]">
                 <thead>
                   <tr className="text-left text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-100">
-                    <th className="py-2 pr-3">Student</th><th className="py-2 pr-3">Program</th><th className="py-2 pr-3">Outstanding</th><th className="py-2 text-right">Reminder</th>
+                    <th className="py-2 pr-3">Student & GR</th>
+                    <th className="py-2 pr-3">Campus & Batch</th>
+                    <th className="py-2 pr-3">Outstanding Balance</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="divide-y divide-slate-50">
                   {defaulters.map((s) => (
-                    <tr key={s.id} className="border-b border-slate-50 hover:bg-mist/70 transition">
+                    <tr key={s.id} className="hover:bg-slate-50 transition">
                       <td className="py-2.5 pr-3">
-                        <div className="font-bold text-ink-900 text-xs">{s.name}</div>
-                        <div className="text-[10px] font-mono text-slate-400">{s.id}</div>
+                        <div className="font-bold text-slate-900 text-xs">{getStudentName(s)}</div>
+                        <div className="text-[10px] font-mono text-royal-600 font-bold">{getStudentId(s)}</div>
                       </td>
-                      <td className="py-2.5 pr-3 text-xs text-slate-500">{s.program}</td>
-                      <td className="py-2.5 pr-3"><Badge tone="red">{formatPKR(s.outstanding)}</Badge></td>
-                      <td className="py-2.5 text-right">
-                        <Button size="sm" variant="outline" onClick={() => reminder(s.id)}><MessageCircle size={13} /> Remind</Button>
+                      <td className="py-2.5 pr-3 text-xs text-slate-500">
+                        {getBranchLabel(s.branch)} • {s.batch || '2026-2027'}
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <Badge tone="red">{formatPKR(getStudentDues(s))}</Badge>
                       </td>
                     </tr>
                   ))}
@@ -210,28 +463,7 @@ export function Finance() {
             </div>
           )}
         </Card>
-
-        {/* Audit trail */}
-        <Card className="p-4">
-          <SectionTitle icon={<Wallet size={17} />} title="Cashier Audit Trail" sub="Every collection is logged with cashier, method and WhatsApp delivery" />
-          <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-            {state.payments.slice(0, 14).map((p) => {
-              const s = state.students.find((x) => x.id === p.studentId);
-              return (
-                <div key={p.id} className="flex items-center gap-3 rounded-xl border border-slate-100 px-3 py-2.5 hover:bg-mist/60 transition">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold text-ink-900">{s?.name ?? p.studentId} <span className="text-slate-400 font-medium">• {p.months.join(', ')}</span></div>
-                    <div className="text-[10px] text-slate-400 font-mono">{p.receiptNo} • {prettyDate(p.date)} • cashier {p.cashier}</div>
-                  </div>
-                  <Badge tone="slate">{p.method}</Badge>
-                  <Badge tone={p.whatsappSent ? 'green' : 'amber'}>{p.whatsappSent ? 'WA sent' : 'WA pending'}</Badge>
-                  <span className="font-display font-extrabold text-ink-900 text-sm w-20 text-right">{formatPKR(p.amount)}</span>
-                </div>
-              );
-            })}
-          </div>
-        </Card>
       </div>
     </div>
   );
-}
+};
